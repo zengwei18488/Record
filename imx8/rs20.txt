@@ -42,8 +42,8 @@ sudo umount /dev/sde* 2>/dev/null
 sudo bmaptool copy imx-image-full-imx8mmebcrs20a1.rootfs-20261113081432.wic /dev/sde
 sync
 
-sudo cp imx-image-full-imx8mmebcrs20a1.rootfs-20261117081035.wic /media/zengwei/root/root
-sudo dd if=imx-image-full-imx8mmebcrs20a1.rootfs-20261119033706.wic of=/dev/mmcblk2 bs=4M conv=fsync status=progress
+sudo cp imx-image-full-imx8mmebcrs20a1.rootfs-20261127063509.wic /media/zengwei/root/root
+sudo dd if=imx-image-full-imx8mmebcrs20a1.rootfs-20261127063509.wic of=/dev/mmcblk2 bs=4M conv=fsync status=progress
 
 grep -rn -E "make .*SOC=iMX8MM|cp .*tee\.bin|cp .*bl31" /home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/build_ebcrs20/tmp/work/imx8mmebcrs20a1-poky-linux/imx-boot/*/temp/run.do_compile
 
@@ -378,10 +378,23 @@ ip route add default via 172.20.10.1 dev mlan0 metric 5
 # 3. 強制指定 IPv4 測試連通外網（保證秒通！）
 ping -4 -c 4 -I mlan0 223.5.5.5
 
+/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/rs20-local/imx-mkimage
 
 休眠唤醒测试全功能***************************************************************************************************************************
 scp zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/rs20_full_test.sh .
-scp zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/verify_cellular_guard.sh .
+scp zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/real_endless_stress.sh /mnt/data/real_endless_stress.sh
+scp zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/test_all_uarts_suspend.sh .
+
+scp zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/build_ebcrs20/tmp/work/armv8a-mx8mm-poky-linux/weston/15.0.1.imx/packages-split/weston/usr/lib/weston/desktop-shell.so /usr/lib/weston/desktop-shell.so
+
+scp zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/build_ebcrs20/tmp/deploy/images/imx8mmebcrs20a1/imx-boot-imx8mmebcrs20a1-sd.bin-flash_evk
+
+scp zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/real_endless_stress.sh /mnt/data/real_endless_stress.sh
+chmod +x /mnt/data/real_endless_stress.sh
+nohup /mnt/data/real_endless_stress.sh > /mnt/data/stress.log 2>&1 &
+sleep 1
+tail -f /mnt/data/stress.log
+
 
 echo mem > /sys/power/state
 
@@ -719,7 +732,66 @@ gpio-ctrl 6
 
 # 手動拉低斷電 2 秒再拉高（觀察串口或 dmesg 應出現 USB 2c7c 斷開並重新枚舉）
 gpio-ctrl 6 0 && sleep 2 && gpio-ctrl 6 1
+-------------------------------------------------------------------------------------------------------------
+# 1. 檢查軟連結與持久化日誌檔案是否已在開機時自動生成
+ls -la /var/log/journal
+ls -lh /var/log-persistent/journal/*/system.journal
 
+# 2. 檢查 quectel-watchdog.service 的啟動順序與 ExecStartPre 執行結果
+systemctl status quectel-watchdog.service --no-pager
+
+# 3. 斷電（拔電源線）重啟一次，開機後直接查詢上次啟動的最後 15 行日誌
+journalctl -b -1 -n 15 --no-pager
+
+# 1. 確保已還原最新 Shell 版服務與腳本，並重啟看門狗觸發 ExecStartPre 的 journalctl --flush
+systemctl daemon-reload
+systemctl restart quectel-watchdog.service
+sleep 2
+
+# 2. 檢查持久化日誌檔案是否已真實生成在磁碟上（必須看到 system.journal 檔案）
+ls -la /var/log/journal
+ls -lh /var/log-persistent/journal/*/system.journal
+systemctl status quectel-watchdog.service --no-pager | head -n 12
+
+6666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666
+
+# 1. 模擬非 RS20 主板
+echo "imx8mm-other-board" > /tmp/fake_board
+mount --bind /tmp/fake_board /proc/board
+cat /proc/board
+
+# 2. 驗證看門狗拒絕運行（預期：status=1/FAILURE，無進程）
+systemctl restart quectel-watchdog.service
+sleep 1
+systemctl status quectel-watchdog.service --no-pager | head -n 6
+pgrep -x quectel-watchdog || echo "PASS: quectel-watchdog blocked on non-RS20 board!"
+
+# 3. 驗證 cheese 拒絕運行（預期：退出碼為 1，不彈視窗）
+cheese && echo "FAIL" || echo "PASS: cheese blocked on non-RS20 board (exit=$?)!"
+
+# 4. 解除模擬掛載並還原真實 RS20 環境
+umount /proc/board
+rm -f /tmp/fake_board
+systemctl start quectel-watchdog.service
+sleep 2
+systemctl is-active quectel-watchdog.service && echo "RESTORED: RS20 board active!"
+
+
+# 2. 嘗試啟動 quectel-watchdog.service（預期：立刻校驗失敗並拒絕運行）
+systemctl restart quectel-watchdog.service
+sleep 1
+systemctl status quectel-watchdog.service --no-pager
+journalctl -u quectel-watchdog.service -n 5 --no-pager
+# ---> 預期輸出：Active: failed (Result: exit-code), status=1/FAILURE，且日誌打印 "Hardware board verification failed. Exiting."
+
+# 3. 解除臨時掛載還原真實 /proc/board，並重新啟動服務（預期：正常通過校驗並運行）
+umount /proc/board
+rm -f /tmp/fake_board
+systemctl start quectel-watchdog.service
+sleep 1
+systemctl status quectel-watchdog.service --no-pager
+
+--------------------------------------------------------------------------------------------------------------
 # 1. 實時監控看門狗日誌
 journalctl -u quectel-watchdog.service -f &
 
@@ -765,7 +837,66 @@ sleep 8
 systemctl is-active quectel-cm.service && ip addr show wwan0 | grep "inet "
 
 
+*********************************************************************************************************************
+echo "SESSION=$XDG_SESSION_TYPE | DISPLAY=$DISPLAY | WAYLAND=$WAYLAND_DISPLAY"
+ps -ef | grep -E "weston|xfce4-terminal|lxterminal|gnome-terminal|konsole" | grep -v grep
+
+copy and paste在同一个窗口不行
+
+scp zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/build_ebcrs20/tmp/work/*/wayland-clip-sync/1.0/image/usr/bin/wayland-clip-sync /usr/bin/wayland-clip-sync
+scp zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/build_ebcrs20/tmp/work/*/wayland-clip-sync/1.0/image/usr/lib/systemd/system/wayland-clip-sync.service /usr/lib/systemd/system/wayland-clip-sync.service
+
+chmod +x /usr/bin/wayland-clip-sync
+systemctl daemon-reload
+systemctl enable --now wayland-clip-sync.service
+
+************************************************************************************************************************
+
 4g living保活测试验证
+
+grep -E "STAGE4->LONG-TERM|LONG-TERM-12H-ACTION|TEMP-RECOVER|LOGIC-BUG-DETECTED|SUMMARY" /mnt/data/cellular_guard/real_stress_report.log
+
+
+scp zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/real_endless_stress.sh /mnt/data/real_endless_stress.sh
+chmod +x /mnt/data/real_endless_stress.sh
+pkill -f real_endless_stress.sh 2>/dev/null || true
+nohup /mnt/data/real_endless_stress.sh > /mnt/data/stress.log 2>&1 &
+sleep 1
+tail -f /mnt/data/stress.log
+
+scp \
+    /tmp/quick_verify_stage2_4.sh \
+    zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/
+    
+scp \
+    /tmp/test_all_uarts_suspend.sh \
+    zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/
+    
+scp \
+    /bin/cheese \
+    zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/
+    
+scp \
+    /mnt/data/real_endless_stress.sh \
+    zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/
+    
+ scp \
+    /bin/cheese \
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-multimedia/adv-cheese/files
+
+
+scp /lib/systemd/system-sleep/50-wifi-bt-sleep.sh \
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-connectivity/wifi-bt-sleep/files/50-wifi-bt-sleep.sh
+scp /usr/sbin/adv-bt-init.sh \
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-core/udev/adv-udev-rules/adv-bt-init.sh
+scp /etc/udev/rules.d/99-adv-custom.rules \
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-core/udev/adv-udev-rules/99-adv-custom.rules
+scp /etc/modprobe.d/blacklist-btnxpuart.conf \
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-core/udev/adv-udev-rules/blacklist-btnxpuart.conf
+scp /usr/lib/systemd/system/adv-bt-init.service \
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-core/udev/adv-udev-rules/adv-bt-init.service
+
+
 
 scp \
     /etc/cellular_guard/cellular_env.conf \
@@ -775,9 +906,8 @@ scp \
     zengwei@172.21.171.105:/home/zengwei/data_2T/zengwei/documents/Record/imx8/rs20/4g/
     
 scp \
-    /usr/sbin/quectel-watchdog.sh \
     /usr/lib/systemd/system-sleep/quectel-sleep-hook \
-    zengwei@172.21.171.105:/home/zengwei//data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-connectivity/quectel-cm/files/
+    zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-connectivity/quectel-cm/files/
 
 scp zengwei@172.21.171.105:/home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/sources/meta-advantech-nxp/recipes-connectivity/quectel-cm/files/quectel-watchdog.sh /usr/sbin/quectel-watchdog.sh
 
@@ -1069,9 +1199,62 @@ sync
 # 3. 確認 hci0 裝置狀態與 MAC 位址
 hciconfig -a
 
+
 bluetoothctl
+# 1. 开启蓝牙适配器电源
 power on
+# 2. 注册配对代理（处理 PIN 码或确认请求）
+agent on
+default-agent
+# 3. 开启扫描（查找周边设备 MAC 地址）
 scan on
+# （等待几秒，看到目标设备的 MAC 地址如 XX:XX:XX:XX:XX:XX 后，可输入 scan off 停止扫描）
+# 4. 发起配对（替换为目标设备的实际 MAC 地址）
+pair XX:XX:XX:XX:XX:XX
+# （若屏幕提示 Confirm passkey，输入 yes 并回车）
+# 5. 添加信任（下次开机自动回连）
+trust XX:XX:XX:XX:XX:XX
+# 6. 建立连接
+connect XX:XX:XX:XX:XX:XX
+# 7. 退出工具
+exit
+
+Device A4:AC:0F:5A:92:D4 0306-Mate 60
+
+# 查找 obexd 可执行文件路径（通常在 /usr/libexec/bluetooth/obexd）
+find /usr -name "obexd"
+# 后台启动 obexd（若未作为 systemd 服务运行）
+/usr/libexec/bluetooth/obexd -a -r /tmp &
+
+obexctl
+# 1. 连接手机的 OPP（对象推送）服务
+connect XX:XX:XX:XX:XX:XX opp
+
+# 2. 发送本地文件（例如发送 /tmp/test.txt）
+send /tmp/test.txt
+# （此时手机屏幕会弹出“是否接收蓝牙文件”的确认框，点击接受即可）
+
+# 3. 传输完成后断开并退出
+disconnect XX:XX:XX:XX:XX:XX
+exit
+
+sdptool browse local | grep -A 5 "OBEX Object Push"
+
+
+systemctl stop bluetooth
+/usr/libexec/bluetooth/bluetoothd -C -d &
+sleep 2
+hciconfig hci0 up
+killall obexd
+# 重新启动 obexd（仅启用 opp 插件避免其他插件报错阻塞）
+/usr/libexec/bluetooth/obexd -a -r /tmp -p opp -d &
+
+# 打开蓝牙可被发现
+bluetoothctl << EOF
+power on
+discoverable on
+pairable on
+EOF
 
 # 1. 檢查 bluez5 與 packagegroup-tools-bluetooth 是否已在映像安裝清單中
 bitbake -e imx-image-full | grep "^IMAGE_INSTALL=" | tr ' ' '\n' | grep -E "^(bluez5|packagegroup-tools-bluetooth)$"
@@ -1106,7 +1289,7 @@ boot
 zstd -d imx-image-full-imx8mmebcrs20a1.rootfs-*.wic.zst
 
 sudo dd if=imx-image-full-imx8mmebcrs20a1.rootfs-20261111094046.wic of=/dev/sde bs=4M conv=fsync status=progress
-sudo dd if=imx-image-full-imx8mmebcrs20a1.rootfs-20261111075248.wic of=/dev/mmcblk2 bs=4M conv=fsync status=progress
+sudo dd if=imx-image-full-imx8mmebcrs20a1.rootfs-20261127082350.wic of=/dev/mmcblk2 bs=4M conv=fsync status=progress
 
 # 1. 驗證 .wic.zst 檔案本身是否完整無損（輸出 OK 代表映像檔完全正常）
 zstd -t /home/zengwei/data_8T2/work/rs20/yocto-6.0-Wrynose/imx-yocto-bsp/build_ebcrs20/tmp/deploy/images/imx8mmebcrs20a1/imx-image-full-imx8mmebcrs20a1.rootfs-20261111075248.wic.zst
@@ -1129,6 +1312,9 @@ sudo dd if=imx-boot-imx8mmebcrs20a1-sd.bin-flash_evk of=/dev/sdd bs=1k seek=33 c
 MACHINE=imx8mmebcrs20a1 DISTRO=fsl-imx-xwayland EULA=1 source ./imx-setup-release.sh -b build_ebcrs20
 bitbake-layers add-layer ../sources/meta-advantech-nxp
 bitbake imx-image-full
+
+docker重新进入执行
+source setup-environment build_ebcrs20
 
 bitbake linux-imx -c cleansstate
 bitbake imx-image-full
@@ -1154,6 +1340,9 @@ bitbake -c cleansstate optee-os-tadevkit
 bitbake -c cleansstate quectel-cm u-boot-imx linux-imx imx-boot
 bitbake quectel-cm u-boot-imx imx-boot linux-imx 
 bitbake -c cleansstate u-boot-imx linux-imx imx-boot
+cd /home/adv/BSP/imx-yocto-bsp/build_ebcrs20
+bitbake -c cleansstate quectel-cm
+bitbake quectel-cm
 bitbake -c clean imx-image-full
 bitbake imx-image-full
 bitbake u-boot-imx linux-imx imx-boot
